@@ -64,6 +64,7 @@
 
 
 #define CRSF_CYCLETIME_US                   100000  // 100ms, 10 Hz
+#define CRSF_SLOT_INTERVAL_US               12500
 #define CRSF_DEVICEINFO_VERSION             0x01
 // According to TBS: "CRSF over serial should always use a sync byte at the beginning of each frame.
 // To get better performance it's recommended to use the sync byte 0xC8 to get better performance"
@@ -78,6 +79,8 @@ static uint8_t crsfCrc;
 static bool crsfTelemetryEnabled;
 static bool deviceInfoReplyPending;
 static uint8_t crsfFrame[CRSF_FRAME_SIZE_MAX];
+static fpQuaternion_t crsfLastSentQuaternion;
+static bool crsfLastSentQuaternionValid;
 
 #if defined(USE_MSP_OVER_TELEMETRY)
 typedef struct mspBuffer_s {
@@ -167,6 +170,24 @@ static void crsfSerializeData(sbuf_t *dst, const uint8_t *data, int len)
     }
 }
 
+static uint16_t crsfEncodeQuaternionComponent(float q)
+{
+    if (q > 1.0f) {
+        q = 1.0f;
+    } else if (q < -1.0f) {
+        q = -1.0f;
+    }
+
+    const float scaled = 32768.0f + 32700.0f * q;
+    int32_t v = lrintf(scaled);
+    if (v < 0) {
+        v = 0;
+    } else if (v > 65535) {
+        v = 65535;
+    }
+    return (uint16_t)v;
+}
+
 static void crsfFinalize(sbuf_t *dst)
 {
     sbufWriteU8(dst, crsfCrc);
@@ -230,6 +251,55 @@ static void crsfFrameVarioSensor(sbuf_t *dst)
     sbufWriteU8(dst, CRSF_FRAME_VARIO_SENSOR_PAYLOAD_SIZE + CRSF_FRAME_LENGTH_TYPE_CRC);
     crsfSerialize8(dst, CRSF_FRAMETYPE_VARIO_SENSOR);
     crsfSerialize16(dst, lrintf(getEstimatedActualVelocity(Z)));
+}
+
+static void crsfFrameBaroAltitude(sbuf_t *dst)
+{
+    sbufWriteU8(dst, CRSF_FRAME_BARO_ALTITUDE_PAYLOAD_SIZE + CRSF_FRAME_LENGTH_TYPE_CRC);
+    crsfSerialize8(dst, CRSF_FRAMETYPE_BARO_ALTITUDE);
+
+    const int32_t altitudeCm = getEstimatedActualPosition(Z);
+    int32_t altitudeDm = altitudeCm / 10;
+    int32_t altitudeField = altitudeDm + 10000;
+
+    if (altitudeField < 0 || altitudeField > 0x7FFF) {
+        int32_t altitudeM = altitudeCm / 100;
+        if (altitudeM < 0) {
+            altitudeM = 0;
+        } else if (altitudeM > 0x7FFF) {
+            altitudeM = 0x7FFF;
+        }
+        altitudeField = altitudeM | 0x8000;
+    }
+
+    crsfSerialize16(dst, (uint16_t)altitudeField);
+    crsfSerialize16(dst, lrintf(getEstimatedActualVelocity(Z)));
+}
+
+static void crsfFrameQuaternion(sbuf_t *dst)
+{
+    sbufWriteU8(dst, CRSF_FRAME_QUATERNION_PAYLOAD_SIZE + CRSF_FRAME_LENGTH_TYPE_CRC);
+    crsfSerialize8(dst, CRSF_FRAMETYPE_CUSTOM_QUATERNION);
+
+    fpQuaternion_t q = orientation;
+
+    if (crsfLastSentQuaternionValid) {
+        const float dot = q.q0 * crsfLastSentQuaternion.q0 + q.q1 * crsfLastSentQuaternion.q1 + q.q2 * crsfLastSentQuaternion.q2 + q.q3 * crsfLastSentQuaternion.q3;
+        if (dot < 0.0f) {
+            q.q0 = -q.q0;
+            q.q1 = -q.q1;
+            q.q2 = -q.q2;
+            q.q3 = -q.q3;
+        }
+    }
+
+    crsfLastSentQuaternion = q;
+    crsfLastSentQuaternionValid = true;
+
+    crsfSerialize16(dst, crsfEncodeQuaternionComponent(q.q0));
+    crsfSerialize16(dst, crsfEncodeQuaternionComponent(q.q1));
+    crsfSerialize16(dst, crsfEncodeQuaternionComponent(q.q2));
+    crsfSerialize16(dst, crsfEncodeQuaternionComponent(q.q3));
 }
 
 /*
@@ -411,15 +481,18 @@ static void crsfFrameDeviceInfo(sbuf_t *dst)
 typedef enum {
     CRSF_FRAME_START_INDEX = 0,
     CRSF_FRAME_ATTITUDE_INDEX = CRSF_FRAME_START_INDEX,
+    CRSF_FRAME_QUATERNION_INDEX,
     CRSF_FRAME_BATTERY_SENSOR_INDEX,
     CRSF_FRAME_FLIGHT_MODE_INDEX,
     CRSF_FRAME_GPS_INDEX,
     CRSF_FRAME_VARIO_SENSOR_INDEX,
+    CRSF_FRAME_BARO_ALTITUDE_INDEX,
     CRSF_SCHEDULE_COUNT_MAX
 } crsfFrameTypeIndex_e;
 
 static uint8_t crsfScheduleCount;
-static uint8_t crsfSchedule[CRSF_SCHEDULE_COUNT_MAX];
+#define CRSF_SCHEDULE_SLOTS_MAX 16
+static uint8_t crsfSchedule[CRSF_SCHEDULE_SLOTS_MAX];
 
 #if defined(USE_MSP_OVER_TELEMETRY)
 
@@ -458,6 +531,11 @@ static void processCrsf(void)
         crsfFrameAttitude(dst);
         crsfFinalize(dst);
     }
+    if (currentSchedule & BV(CRSF_FRAME_QUATERNION_INDEX)) {
+        crsfInitializeFrame(dst);
+        crsfFrameQuaternion(dst);
+        crsfFinalize(dst);
+    }
     if (currentSchedule & BV(CRSF_FRAME_BATTERY_SENSOR_INDEX)) {
         crsfInitializeFrame(dst);
         crsfFrameBatterySensor(dst);
@@ -481,6 +559,11 @@ static void processCrsf(void)
         crsfFrameVarioSensor(dst);
         crsfFinalize(dst);
     }
+    if (currentSchedule & BV(CRSF_FRAME_BARO_ALTITUDE_INDEX)) {
+        crsfInitializeFrame(dst);
+        crsfFrameBaroAltitude(dst);
+        crsfFinalize(dst);
+    }
 #endif
     crsfScheduleIndex = (crsfScheduleIndex + 1) % crsfScheduleCount;
 }
@@ -501,21 +584,45 @@ void initCrsfTelemetry(void)
     mspReplyPending = false;
 #endif
 
-    int index = 0;
-    crsfSchedule[index++] = BV(CRSF_FRAME_ATTITUDE_INDEX);
+    uint8_t index = 0;
+
+    bool sendAltitudeRelated = false;
+#if defined(USE_BARO) || defined(USE_GPS)
+    sendAltitudeRelated = sensors(SENSOR_BARO) || (STATE(FIXED_WING_LEGACY) && feature(FEATURE_GPS));
+#endif
+
+    const uint8_t quatFrame = BV(CRSF_FRAME_QUATERNION_INDEX);
+    const uint8_t attitudeFrame = BV(CRSF_FRAME_ATTITUDE_INDEX);
+    const uint8_t baroAltFrame = sendAltitudeRelated ? BV(CRSF_FRAME_BARO_ALTITUDE_INDEX) : 0;
+
+    crsfSchedule[index++] = attitudeFrame;
+    crsfSchedule[index++] = quatFrame;
+    crsfSchedule[index++] = baroAltFrame;
+
+    crsfSchedule[index++] = attitudeFrame;
+    crsfSchedule[index++] = quatFrame;
+    crsfSchedule[index++] = baroAltFrame;
+
+    crsfSchedule[index++] = attitudeFrame;
+    crsfSchedule[index++] = quatFrame;
+    crsfSchedule[index++] = baroAltFrame;
+
     crsfSchedule[index++] = BV(CRSF_FRAME_BATTERY_SENSOR_INDEX);
     crsfSchedule[index++] = BV(CRSF_FRAME_FLIGHT_MODE_INDEX);
+
 #ifdef USE_GPS
-    if (feature(FEATURE_GPS)) {
-        crsfSchedule[index++] = BV(CRSF_FRAME_GPS_INDEX);
-    }
+    crsfSchedule[index++] = feature(FEATURE_GPS) ? BV(CRSF_FRAME_GPS_INDEX) : 0;
+#else
+    crsfSchedule[index++] = 0;
 #endif
-#if defined(USE_BARO) || defined(USE_GPS)
-    if (sensors(SENSOR_BARO) || (STATE(FIXED_WING_LEGACY) && feature(FEATURE_GPS))) {
-        crsfSchedule[index++] = BV(CRSF_FRAME_VARIO_SENSOR_INDEX);
-    }
-#endif
-    crsfScheduleCount = (uint8_t)index;
+
+    crsfSchedule[index++] = sendAltitudeRelated ? BV(CRSF_FRAME_VARIO_SENSOR_INDEX) : 0;
+
+    crsfSchedule[index++] = attitudeFrame;
+    crsfSchedule[index++] = quatFrame;
+    crsfSchedule[index++] = baroAltFrame;
+
+    crsfScheduleCount = index;
 }
 
 bool checkCrsfTelemetryState(void)
@@ -560,7 +667,7 @@ void handleCrsfTelemetry(timeUs_t currentTimeUs)
 
     // Actual telemetry data only needs to be sent at a low frequency, ie 10Hz
     // Spread out scheduled frames evenly so each frame is sent at the same frequency.
-    if (currentTimeUs >= crsfLastCycleTime + (CRSF_CYCLETIME_US / crsfScheduleCount)) {
+    if (currentTimeUs >= crsfLastCycleTime + CRSF_SLOT_INTERVAL_US) {
         crsfLastCycleTime = currentTimeUs;
         processCrsf();
     }
@@ -577,6 +684,9 @@ int getCrsfFrame(uint8_t *frame, crsfFrameType_e frameType)
     case CRSF_FRAMETYPE_ATTITUDE:
         crsfFrameAttitude(sbuf);
         break;
+    case CRSF_FRAMETYPE_CUSTOM_QUATERNION:
+        crsfFrameQuaternion(sbuf);
+        break;
     case CRSF_FRAMETYPE_BATTERY_SENSOR:
         crsfFrameBatterySensor(sbuf);
         break;
@@ -590,6 +700,9 @@ int getCrsfFrame(uint8_t *frame, crsfFrameType_e frameType)
 #endif
     case CRSF_FRAMETYPE_VARIO_SENSOR:
         crsfFrameVarioSensor(sbuf);
+        break;
+    case CRSF_FRAMETYPE_BARO_ALTITUDE:
+        crsfFrameBaroAltitude(sbuf);
         break;
     }
     const int frameSize = crsfFinalizeBuf(sbuf, frame);
