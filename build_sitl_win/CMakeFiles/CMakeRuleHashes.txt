@@ -1,0 +1,6 @@
+# Hashes of file build rules.
+c3fee3bca8f4f9212bd91b54eee10a04 CMakeFiles/release
+61cff8e58453601a99be9d90337827e8 CMakeFiles/targets
+0fdfcb299b90f8a88d087b7e8efae2c5 src/main/target/SITL/CMakeFiles/SITL
+2d37bc6e2f671b1eb204d209f199c753 src/main/target/SITL/CMakeFiles/clean_SITL
+1be444e6fe4e150f9db628741e42ffc2 src/main/target/SITL/SITL/settings_generated.h
