@@ -46,6 +46,8 @@ enum {
     CRSF_FRAME_VARIO_SENSOR_PAYLOAD_SIZE = 2,
     CRSF_FRAME_BARO_ALTITUDE_PAYLOAD_SIZE = 4,
     CRSF_FRAME_QUATERNION_PAYLOAD_SIZE = 8,
+    CRSF_FRAME_CUSTOM_RC_CHANNELS_COUNT = 16,
+    CRSF_FRAME_CUSTOM_RC_CHANNELS_PAYLOAD_SIZE = 1 + CRSF_FRAME_CUSTOM_RC_CHANNELS_COUNT * 2,
     CRSF_FRAME_BATTERY_SENSOR_PAYLOAD_SIZE = 8,
     CRSF_FRAME_LINK_STATISTICS_PAYLOAD_SIZE = 10,
     CRSF_FRAME_RC_CHANNELS_PAYLOAD_SIZE = 22, // 11 bits per channel * 16 channels = 22 bytes.
@@ -106,6 +108,8 @@ typedef enum {
     CRSF_FRAMETYPE_MSP_RESP = 0x7B,  // reply with 58 byte chunked binary
     CRSF_FRAMETYPE_MSP_WRITE = 0x7C,  // write with 8 byte chunked binary (OpenTX outbound telemetry buffer limit)
     CRSF_FRAMETYPE_DISPLAYPORT_CMD = 0x7D, // displayport control command
+    CRSF_FRAMETYPE_CUSTOM_DYNAMIC_OSD_LABEL = 0xAA, // Custom Dynamic Osd Label (character/grid OSD, e.g. MAX7456)
+    CRSF_FRAMETYPE_CUSTOM_RC_CHANNELS = 0xAB, // Custom INAV PWM RC channel values
 } crsfFrameType_e;
 
 enum {

@@ -545,6 +545,8 @@ void osdResetWarningFlags(void);
 
 int16_t osdGetPanServoOffset(void);
 
+void osdUpdateCustomDynamicOsdLabel(uint8_t custom_dynamic_osd_label_id, uint8_t custom_dynamic_osd_label_symbol_count, const uint16_t *custom_dynamic_osd_label_symbols, uint8_t custom_dynamic_osd_label_x, uint8_t custom_dynamic_osd_label_y, uint8_t custom_dynamic_osd_label_ttl_100ms);
+
 /**
  * @brief Get the OSD system message
  * @param buff pointer to the message buffer

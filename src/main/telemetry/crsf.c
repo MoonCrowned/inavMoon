@@ -64,7 +64,8 @@
 
 
 #define CRSF_CYCLETIME_US                   100000  // 100ms, 10 Hz
-#define CRSF_SLOT_INTERVAL_US               12500
+#define CRSF_SCHEDULE_SLOTS_MAX             8
+#define CRSF_SLOT_INTERVAL_US               (CRSF_CYCLETIME_US / CRSF_SCHEDULE_SLOTS_MAX)
 #define CRSF_DEVICEINFO_VERSION             0x01
 // According to TBS: "CRSF over serial should always use a sync byte at the beginning of each frame.
 // To get better performance it's recommended to use the sync byte 0xC8 to get better performance"
@@ -302,6 +303,18 @@ static void crsfFrameQuaternion(sbuf_t *dst)
     crsfSerialize16(dst, crsfEncodeQuaternionComponent(q.q3));
 }
 
+static void crsfFrameCustomRcChannels(sbuf_t *dst)
+{
+    sbufWriteU8(dst, CRSF_FRAME_CUSTOM_RC_CHANNELS_PAYLOAD_SIZE + CRSF_FRAME_LENGTH_TYPE_CRC);
+    crsfSerialize8(dst, CRSF_FRAMETYPE_CUSTOM_RC_CHANNELS);
+    crsfSerialize8(dst, CRSF_FRAME_CUSTOM_RC_CHANNELS_COUNT);
+
+    for (uint8_t channel = 0; channel < CRSF_FRAME_CUSTOM_RC_CHANNELS_COUNT; channel++) {
+        const uint16_t channelValue = constrain(rxGetChannelValue(channel), PWM_RANGE_MIN, PWM_RANGE_MAX);
+        crsfSerialize16(dst, channelValue);
+    }
+}
+
 /*
 0x08 Battery sensor
 Payload:
@@ -482,6 +495,7 @@ typedef enum {
     CRSF_FRAME_START_INDEX = 0,
     CRSF_FRAME_ATTITUDE_INDEX = CRSF_FRAME_START_INDEX,
     CRSF_FRAME_QUATERNION_INDEX,
+    CRSF_FRAME_CUSTOM_RC_CHANNELS_INDEX,
     CRSF_FRAME_BATTERY_SENSOR_INDEX,
     CRSF_FRAME_FLIGHT_MODE_INDEX,
     CRSF_FRAME_GPS_INDEX,
@@ -491,7 +505,6 @@ typedef enum {
 } crsfFrameTypeIndex_e;
 
 static uint8_t crsfScheduleCount;
-#define CRSF_SCHEDULE_SLOTS_MAX 16
 static uint8_t crsfSchedule[CRSF_SCHEDULE_SLOTS_MAX];
 
 #if defined(USE_MSP_OVER_TELEMETRY)
@@ -534,6 +547,11 @@ static void processCrsf(void)
     if (currentSchedule & BV(CRSF_FRAME_QUATERNION_INDEX)) {
         crsfInitializeFrame(dst);
         crsfFrameQuaternion(dst);
+        crsfFinalize(dst);
+    }
+    if (currentSchedule & BV(CRSF_FRAME_CUSTOM_RC_CHANNELS_INDEX)) {
+        crsfInitializeFrame(dst);
+        crsfFrameCustomRcChannels(dst);
         crsfFinalize(dst);
     }
     if (currentSchedule & BV(CRSF_FRAME_BATTERY_SENSOR_INDEX)) {
@@ -592,21 +610,13 @@ void initCrsfTelemetry(void)
 #endif
 
     const uint8_t quatFrame = BV(CRSF_FRAME_QUATERNION_INDEX);
+    const uint8_t rcChannelsFrame = BV(CRSF_FRAME_CUSTOM_RC_CHANNELS_INDEX);
     const uint8_t attitudeFrame = BV(CRSF_FRAME_ATTITUDE_INDEX);
     const uint8_t baroAltFrame = sendAltitudeRelated ? BV(CRSF_FRAME_BARO_ALTITUDE_INDEX) : 0;
 
     crsfSchedule[index++] = attitudeFrame;
     crsfSchedule[index++] = quatFrame;
-    crsfSchedule[index++] = baroAltFrame;
-
-    crsfSchedule[index++] = attitudeFrame;
-    crsfSchedule[index++] = quatFrame;
-    crsfSchedule[index++] = baroAltFrame;
-
-    crsfSchedule[index++] = attitudeFrame;
-    crsfSchedule[index++] = quatFrame;
-    crsfSchedule[index++] = baroAltFrame;
-
+    crsfSchedule[index++] = rcChannelsFrame;
     crsfSchedule[index++] = BV(CRSF_FRAME_BATTERY_SENSOR_INDEX);
     crsfSchedule[index++] = BV(CRSF_FRAME_FLIGHT_MODE_INDEX);
 
@@ -617,9 +627,6 @@ void initCrsfTelemetry(void)
 #endif
 
     crsfSchedule[index++] = sendAltitudeRelated ? BV(CRSF_FRAME_VARIO_SENSOR_INDEX) : 0;
-
-    crsfSchedule[index++] = attitudeFrame;
-    crsfSchedule[index++] = quatFrame;
     crsfSchedule[index++] = baroAltFrame;
 
     crsfScheduleCount = index;
@@ -686,6 +693,9 @@ int getCrsfFrame(uint8_t *frame, crsfFrameType_e frameType)
         break;
     case CRSF_FRAMETYPE_CUSTOM_QUATERNION:
         crsfFrameQuaternion(sbuf);
+        break;
+    case CRSF_FRAMETYPE_CUSTOM_RC_CHANNELS:
+        crsfFrameCustomRcChannels(sbuf);
         break;
     case CRSF_FRAMETYPE_BATTERY_SENSOR:
         crsfFrameBatterySensor(sbuf);

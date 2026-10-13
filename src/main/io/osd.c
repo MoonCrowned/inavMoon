@@ -116,6 +116,113 @@
 #include "programming/logic_condition.h"
 #include "programming/global_variables.h"
 
+#define CUSTOM_DYNAMIC_OSD_LABEL_MAX_COUNT 16
+#define CUSTOM_DYNAMIC_OSD_LABEL_MAX_SYMBOL_COUNT 54
+
+typedef struct customDynamicOsdLabel_s {
+    uint8_t id;
+    uint8_t symbolCount;
+    uint8_t x;
+    uint8_t y;
+    uint8_t lastDrawnX;
+    uint8_t lastDrawnY;
+    uint8_t lastDrawnSymbolCount;
+    uint16_t ttlMs;
+    uint16_t symbols[CUSTOM_DYNAMIC_OSD_LABEL_MAX_SYMBOL_COUNT];
+} customDynamicOsdLabel_t;
+
+static customDynamicOsdLabel_t customDynamicOsdLabels[CUSTOM_DYNAMIC_OSD_LABEL_MAX_COUNT];
+
+static void osdDrawCustomDynamicOsdLabels(void)
+{
+    displayPort_t *displayPort = osdGetDisplayPort();
+    if (!displayPort) {
+        return;
+    }
+
+    const uint8_t cols = displayPort->cols;
+    const uint8_t rows = displayPort->rows;
+
+    for (unsigned ii = 0; ii < CUSTOM_DYNAMIC_OSD_LABEL_MAX_COUNT; ii++) {
+        customDynamicOsdLabel_t *label = &customDynamicOsdLabels[ii];
+
+        const bool shouldClearPrevious =
+            (label->lastDrawnSymbolCount > 0) &&
+            ((label->ttlMs == 0) ||
+             (label->symbolCount == 0) ||
+             (label->x != label->lastDrawnX) ||
+             (label->y != label->lastDrawnY) ||
+             (label->symbolCount < label->lastDrawnSymbolCount));
+
+        if (shouldClearPrevious) {
+            if (label->lastDrawnX < cols && label->lastDrawnY < rows) {
+                const uint8_t remainingCols = cols - label->lastDrawnX;
+                uint8_t clearCount = label->lastDrawnSymbolCount;
+                if (clearCount > remainingCols) {
+                    clearCount = remainingCols;
+                }
+                for (uint8_t ci = 0; ci < clearCount; ci++) {
+                    displayWriteChar(displayPort, label->lastDrawnX + ci, label->lastDrawnY, SYM_BLANK);
+                }
+            }
+            label->lastDrawnSymbolCount = 0;
+        }
+
+        if (label->ttlMs == 0 || label->symbolCount == 0) {
+            label->id = 0;
+            label->symbolCount = 0;
+            continue;
+        }
+
+        if (label->x >= cols || label->y >= rows) {
+            continue;
+        }
+
+        uint8_t remainingCols = cols - label->x;
+        uint8_t count = label->symbolCount;
+        if (count > remainingCols) {
+            count = remainingCols;
+        }
+
+        for (uint8_t ci = 0; ci < count; ci++) {
+            displayWriteChar(displayPort, label->x + ci, label->y, label->symbols[ci]);
+        }
+
+        label->lastDrawnX = label->x;
+        label->lastDrawnY = label->y;
+        label->lastDrawnSymbolCount = count;
+    }
+}
+
+static void osdTickCustomDynamicOsdLabels(timeUs_t currentTimeUs)
+{
+    static timeUs_t lastTickUs;
+    if (lastTickUs == 0) {
+        lastTickUs = currentTimeUs;
+        return;
+    }
+
+    timeDelta_t deltaUs = cmpTimeUs(currentTimeUs, lastTickUs);
+    lastTickUs = currentTimeUs;
+
+    uint16_t deltaMs = (uint16_t)MIN((timeDelta_t)65535, deltaUs / 1000);
+    if (deltaMs == 0) {
+        return;
+    }
+
+    for (unsigned ii = 0; ii < CUSTOM_DYNAMIC_OSD_LABEL_MAX_COUNT; ii++) {
+        customDynamicOsdLabel_t *label = &customDynamicOsdLabels[ii];
+        if (label->ttlMs == 0) {
+            continue;
+        }
+        if (label->ttlMs <= deltaMs) {
+            label->ttlMs = 0;
+        } else {
+            label->ttlMs -= deltaMs;
+        }
+    }
+}
+
 #ifdef USE_BLACKBOX
 #include "blackbox/blackbox_io.h"
 #endif
@@ -4083,6 +4190,53 @@ void osdDrawNextElement(void)
     if (osdConfig()->telemetry>0){
         osdDisplayTelemetry();
     }
+
+    osdDrawCustomDynamicOsdLabels();
+}
+
+void osdUpdateCustomDynamicOsdLabel(uint8_t custom_dynamic_osd_label_id, uint8_t custom_dynamic_osd_label_symbol_count, const uint16_t *custom_dynamic_osd_label_symbols, uint8_t custom_dynamic_osd_label_x, uint8_t custom_dynamic_osd_label_y, uint8_t custom_dynamic_osd_label_ttl_100ms)
+{
+    if (custom_dynamic_osd_label_id == 0) {
+        return;
+    }
+
+    custom_dynamic_osd_label_symbol_count = MIN(custom_dynamic_osd_label_symbol_count, (uint8_t)CUSTOM_DYNAMIC_OSD_LABEL_MAX_SYMBOL_COUNT);
+
+    customDynamicOsdLabel_t *target = NULL;
+    for (unsigned ii = 0; ii < CUSTOM_DYNAMIC_OSD_LABEL_MAX_COUNT; ii++) {
+        if (customDynamicOsdLabels[ii].id == custom_dynamic_osd_label_id) {
+            target = &customDynamicOsdLabels[ii];
+            break;
+        }
+    }
+
+    if (custom_dynamic_osd_label_symbol_count == 0 || custom_dynamic_osd_label_ttl_100ms == 0) {
+        if (target) {
+            target->ttlMs = 0;
+            target->symbolCount = 0;
+        }
+        return;
+    }
+
+    if (!target) {
+        for (unsigned ii = 0; ii < CUSTOM_DYNAMIC_OSD_LABEL_MAX_COUNT; ii++) {
+            if (customDynamicOsdLabels[ii].ttlMs == 0 || customDynamicOsdLabels[ii].id == 0) {
+                target = &customDynamicOsdLabels[ii];
+                break;
+            }
+        }
+    }
+
+    if (!target) {
+        return;
+    }
+
+    target->id = custom_dynamic_osd_label_id;
+    target->x = custom_dynamic_osd_label_x;
+    target->y = custom_dynamic_osd_label_y;
+    target->symbolCount = custom_dynamic_osd_label_symbol_count;
+    target->ttlMs = (uint16_t)custom_dynamic_osd_label_ttl_100ms * 100;
+    memcpy(target->symbols, custom_dynamic_osd_label_symbols, (size_t)custom_dynamic_osd_label_symbol_count * sizeof(uint16_t));
 }
 
 PG_RESET_TEMPLATE(osdConfig_t, osdConfig,
@@ -5672,6 +5826,8 @@ static bool osdIsPageDownStickCommandHeld(void)
 static void osdRefresh(timeUs_t currentTimeUs)
 {
     osdFilterData(currentTimeUs);
+
+    osdTickCustomDynamicOsdLabels(currentTimeUs);
 
 #ifdef USE_CMS
     if (IS_RC_MODE_ACTIVE(BOXOSD) && (!cmsInMenu) && !(osdConfig()->osd_failsafe_switch_layout && FLIGHT_MODE(FAILSAFE_MODE))) {

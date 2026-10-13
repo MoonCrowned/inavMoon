@@ -59,6 +59,11 @@ static timeUs_t crsfFrameStartAt = 0;
 static uint8_t telemetryBuf[CRSF_FRAME_SIZE_MAX];
 static uint8_t telemetryBufLen = 0;
 
+#define CRSF_CUSTOM_DYNAMIC_OSD_LABEL_COUNT_SIZE 1
+#define CRSF_CUSTOM_DYNAMIC_OSD_LABEL_ENTRY_HEADER_SIZE 2
+#define CRSF_CUSTOM_DYNAMIC_OSD_LABEL_ENTRY_TRAILER_SIZE 3
+#define CRSF_CUSTOM_DYNAMIC_OSD_LABEL_MAX_SYMBOL_COUNT 54
+
 const uint16_t crsfTxPowerStatesmW[CRSF_POWER_COUNT] = {0, 10, 25, 100, 500, 1000, 2000, 250, 50};
 
 /*
@@ -135,6 +140,63 @@ STATIC_UNIT_TESTED uint8_t crsfFrameCRC(void)
     return crc;
 }
 
+static void crsfHandleCustomDynamicOsdLabelFrame(void)
+{
+    const uint8_t payloadSize = crsfFrame.frame.frameLength - CRSF_FRAME_LENGTH_TYPE_CRC;
+
+    if (payloadSize < CRSF_CUSTOM_DYNAMIC_OSD_LABEL_COUNT_SIZE) {
+        return;
+    }
+
+    const uint8_t custom_dynamic_osd_label_count = crsfFrame.frame.payload[0];
+    if (custom_dynamic_osd_label_count == 0) {
+        return;
+    }
+
+    unsigned offsetCheck = CRSF_CUSTOM_DYNAMIC_OSD_LABEL_COUNT_SIZE;
+    for (uint8_t li = 0; li < custom_dynamic_osd_label_count; li++) {
+        const uint8_t remaining = payloadSize - offsetCheck;
+        if (remaining < CRSF_CUSTOM_DYNAMIC_OSD_LABEL_ENTRY_HEADER_SIZE + CRSF_CUSTOM_DYNAMIC_OSD_LABEL_ENTRY_TRAILER_SIZE) {
+            return;
+        }
+
+        const uint8_t custom_dynamic_osd_label_symbol_count = crsfFrame.frame.payload[offsetCheck + 1];
+
+        const uint16_t entrySize = CRSF_CUSTOM_DYNAMIC_OSD_LABEL_ENTRY_HEADER_SIZE + (uint16_t)custom_dynamic_osd_label_symbol_count + CRSF_CUSTOM_DYNAMIC_OSD_LABEL_ENTRY_TRAILER_SIZE;
+        if (remaining < entrySize) {
+            return;
+        }
+
+        offsetCheck += entrySize;
+    }
+
+    unsigned offset = CRSF_CUSTOM_DYNAMIC_OSD_LABEL_COUNT_SIZE;
+    for (uint8_t li = 0; li < custom_dynamic_osd_label_count; li++) {
+        const uint8_t custom_dynamic_osd_label_id = crsfFrame.frame.payload[offset + 0];
+        const uint8_t custom_dynamic_osd_label_symbol_count = crsfFrame.frame.payload[offset + 1];
+        offset += CRSF_CUSTOM_DYNAMIC_OSD_LABEL_ENTRY_HEADER_SIZE;
+
+        if (custom_dynamic_osd_label_symbol_count == 0) {
+            osdUpdateCustomDynamicOsdLabel(custom_dynamic_osd_label_id, 0, NULL, 0, 0, 0);
+            offset += CRSF_CUSTOM_DYNAMIC_OSD_LABEL_ENTRY_TRAILER_SIZE;
+            continue;
+        }
+
+        uint16_t symbols[CRSF_CUSTOM_DYNAMIC_OSD_LABEL_MAX_SYMBOL_COUNT];
+        const uint8_t storedCount = MIN(custom_dynamic_osd_label_symbol_count, (uint8_t)CRSF_CUSTOM_DYNAMIC_OSD_LABEL_MAX_SYMBOL_COUNT);
+        for (uint8_t ii = 0; ii < storedCount; ii++) {
+            symbols[ii] = (uint16_t)crsfFrame.frame.payload[offset++];
+        }
+        offset += (custom_dynamic_osd_label_symbol_count - storedCount);
+
+        const uint8_t custom_dynamic_osd_label_x = crsfFrame.frame.payload[offset++];
+        const uint8_t custom_dynamic_osd_label_y = crsfFrame.frame.payload[offset++];
+        const uint8_t custom_dynamic_osd_label_ttl_100ms = crsfFrame.frame.payload[offset++];
+
+        osdUpdateCustomDynamicOsdLabel(custom_dynamic_osd_label_id, storedCount, symbols, custom_dynamic_osd_label_x, custom_dynamic_osd_label_y, custom_dynamic_osd_label_ttl_100ms);
+    }
+}
+
 // Receive ISR callback, called back from serial port
 STATIC_UNIT_TESTED void crsfDataReceive(uint16_t c, void *rxCallbackData)
 {
@@ -160,6 +222,12 @@ STATIC_UNIT_TESTED void crsfDataReceive(uint16_t c, void *rxCallbackData)
     // full frame length includes the length of the address and framelength fields
     const int fullFrameLength = crsfFramePosition < 3 ? 5 : crsfFrame.frame.frameLength + CRSF_FRAME_LENGTH_ADDRESS + CRSF_FRAME_LENGTH_FRAMELENGTH;
 
+    if (fullFrameLength > CRSF_FRAME_SIZE_MAX) {
+        crsfFramePosition = 0;
+        crsfFrameDone = false;
+        return;
+    }
+
     if (crsfFramePosition < fullFrameLength) {
         crsfFrame.bytes[crsfFramePosition++] = (uint8_t)c;
         crsfFrameDone = crsfFramePosition < fullFrameLength ? false : true;
@@ -181,6 +249,10 @@ STATIC_UNIT_TESTED void crsfDataReceive(uint16_t c, void *rxCallbackData)
                         }
 #endif
                         default:
+                            break;
+
+                        case CRSF_FRAMETYPE_CUSTOM_DYNAMIC_OSD_LABEL:
+                            crsfHandleCustomDynamicOsdLabelFrame();
                             break;
                     }
                 }
